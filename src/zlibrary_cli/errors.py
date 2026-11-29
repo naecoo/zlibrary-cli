@@ -47,6 +47,12 @@ class DownloadFailed(ZlibError):
     exit_code = 5
 
 
+class GatewayError(ZlibError):
+    """No API gateway answered — a transport problem, not a bad book reference."""
+
+    exit_code = 4
+
+
 class Transient(DownloadFailed):
     """A retryable transfer problem (network drop, 5xx, partially received file).
 

@@ -472,3 +472,30 @@ def test_auth_cookies_follow_the_active_gateway(tmp_path, monkeypatch):
     # A gateway that answered is remembered on disk, so restarts skip the dead one.
     transport._persist_host("z-library.ec")
     assert Config.load().api_host == "z-library.ec"
+
+
+def test_formats_empty_list_uses_the_book_record(tmp_path, monkeypatch):
+    """`/formats` returning [] means "no sibling uploads", not "scrape the page"."""
+    from zlibrary_cli.api import ZlibAPI
+    from zlibrary_cli.config import Config
+    from zlibrary_cli.session import Session
+    from zlibrary_cli.transport import Transport
+
+    monkeypatch.setenv("ZLIBRARY_HOME", str(tmp_path))
+    config, session = (
+        Config(),
+        Session.from_login_payload(
+            {"user": {"id": "7", "remix_userkey": "k"}}, "zlib.li", "z-library.sk"
+        ),
+    )
+    api = ZlibAPI(Transport(config, session), config, session)
+    monkeypatch.setattr(api.transport, "get_json", lambda path, **kw: {"success": 1, "books": []})
+
+    def boom(*args, **kwargs):
+        raise AssertionError("must not fall back to scraping the page")
+
+    monkeypatch.setattr(api.transport, "get_text", boom)
+
+    book = Book(id="5315955", hash="fb07dd", title="浪潮之巅", extension="epub", filesize="3.87 MB")
+    variants = api.formats(book)
+    assert [(v.extension, v.id, v.hash) for v in variants] == [("epub", "5315955", "fb07dd")]

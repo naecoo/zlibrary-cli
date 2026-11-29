@@ -20,7 +20,7 @@ import httpx
 
 from .browser import WALL_MARKERS, BrowserSession
 from .config import BROWSER_UA, Config
-from .errors import Blocked, DownloadFailed, NotLoggedIn, Transient, ZlibError
+from .errors import Blocked, DownloadFailed, GatewayError, NotLoggedIn, Transient, ZlibError
 from .session import Session
 
 # The anti-bot wall answers with these (513 is what DiamWall uses).
@@ -215,7 +215,7 @@ class Transport:
             self._persist_host(host)
             return payload
 
-        raise ZlibError(
+        raise GatewayError(
             "No API gateway could be reached: " + "; ".join(errors or ["no hosts configured"]),
             hint="zlib domains  — then: zlib config set api_host <host>",
         )
@@ -368,6 +368,11 @@ class Transport:
             raise Blocked(
                 "The content mirror needs an interactive check a headless browser cannot pass.",
                 hint="zlib login --browser --headed   (or: zlib download <ref> --browser)",
+            ) from exc
+        except Exception as exc:  # noqa: BLE001 - Playwright raises its own errors
+            raise Blocked(
+                f"the browser could not reach the mirror ({type(exc).__name__})",
+                hint="zlib login --browser --headed, or rely on the API (search/download)",
             ) from exc
         self._browser_mode = False
         if self.session is not None:

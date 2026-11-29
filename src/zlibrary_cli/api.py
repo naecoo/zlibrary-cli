@@ -24,7 +24,7 @@ from collections.abc import Iterable
 from typing import Any
 from urllib.parse import quote
 
-from .errors import Blocked, NotFound, NotLoggedIn, ZlibError
+from .errors import Blocked, GatewayError, NotFound, NotLoggedIn, ZlibError
 from .models import (
     Book,
     FileLink,
@@ -226,7 +226,7 @@ class ZlibAPI:
             raw = payload.get("book") or payload
             if isinstance(raw, dict) and raw:
                 book = _book_from_dict(raw)
-        except (NotLoggedIn, Blocked):
+        except (NotLoggedIn, Blocked, GatewayError):
             raise
         except (ZlibError, ValueError):
             book = None
@@ -253,19 +253,32 @@ class ZlibAPI:
     # ---- formats -----------------------------------------------------
     def formats(self, book: Book) -> list[Variant]:
         variants: list[Variant] = []
+        answered = False
         try:
             payload = self.transport.get_json(_book_api_path(book.id, book.hash) + "/formats")
             variants = _variants_from_payload(payload)
-        except (NotLoggedIn, Blocked):
+            answered = True
+        except (NotLoggedIn, Blocked, GatewayError):
             raise
         except (ZlibError, ValueError):
             variants = []
 
-        if not variants:
+        if not variants and book.extension:
+            # An empty list is a valid answer: /formats lists *other* uploads, and
+            # the book record itself is already a downloadable file.
+            variants = [
+                Variant(
+                    extension=book.extension.lower(),
+                    size=book.filesize,
+                    size_bytes=_parse_bytes(book.filesize or ""),
+                    id=book.id,
+                    hash=book.hash,
+                )
+            ]
+        if not variants and not answered:
+            # Only when the API failed is the page worth scraping (and it may be walled).
             html = self.transport.get_text(f"{self.config.content_base}/book/{book.id}/{book.hash}")
             variants = _variants_from_html(html)
-        if not variants and book.extension:
-            variants = [Variant(extension=book.extension.lower(), size=book.filesize)]
         return rank_variants(variants, self.config.formats)
 
     def file_link(self, book: Book, variant: Variant | None = None) -> FileLink:
