@@ -67,6 +67,7 @@ class Config:
     search_limit: int = 20
     order: str = "popular"
     timeout: int = 60
+    retries: int = 3
     headless: bool = True
     proxy: str | None = None
     language: str | None = None

@@ -670,6 +670,7 @@ def download(
         None, "--name", "-n", help="Override the file name (without extension)."
     ),
     force: bool = typer.Option(False, "--force", help="Re-download even if the file exists."),
+    retries: int = typer.Option(None, "--retries", help="Retry interrupted transfers N times."),
     dry_run: bool = typer.Option(
         False, "--dry-run", help="Resolve and report without downloading."
     ),
@@ -680,6 +681,8 @@ def download(
 ) -> None:
     """Download a book."""
     with open_env(domain=domain, verbose=verbose, json_mode=json_out) as env:
+        if retries:
+            env.config.retries = retries
         book = _resolve(env.api, ref)
         target_dir = Path(out).expanduser() if out else env.config.out_dir
 
@@ -720,6 +723,7 @@ def get(
         None, "--pick", help="Choose the Nth search result instead of guessing."
     ),
     yes: bool = typer.Option(False, "--yes", "-y", help="Never prompt; take the best match."),
+    retries: int = typer.Option(None, "--retries", help="Retry interrupted transfers N times."),
     lang: list[str] = typer.Option(None, "--lang"),
     domain: str = typer.Option(None, "--domain", "-d"),
     json_out: bool = typer.Option(False, "--json", "-j"),
@@ -727,6 +731,8 @@ def get(
 ) -> None:
     """Search, choose the best match and download it in one step."""
     with open_env(domain=domain, verbose=verbose, json_mode=json_out) as env:
+        if retries:
+            env.config.retries = retries
         page = env.api.search(query, limit=max(limit, pick or 0), languages=lang or [])
         candidates = page.books
         if not candidates:

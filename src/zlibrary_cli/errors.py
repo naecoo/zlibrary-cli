@@ -47,6 +47,14 @@ class DownloadFailed(ZlibError):
     exit_code = 5
 
 
+class Transient(DownloadFailed):
+    """A retryable transfer problem (network drop, 5xx, partially received file).
+
+    Callers should fetch a fresh download link and resume; the one-shot URL is
+    not reused.
+    """
+
+
 class BrowserMissing(ZlibError):
     exit_code = 6
 

@@ -171,6 +171,7 @@ $ zlib download 1234567/abcdef --json
 | `search_limit` | `20` | 默认每页条数 |
 | `order` | `popular` | `popular` / `date_created` / `date_updated` |
 | `timeout` | `60` | 请求超时（秒） |
+| `retries` | `3` | 传输中断后的重试次数（每次重新取直链并续传） |
 | `proxy` | — | 例：`http://127.0.0.1:7890`、`socks5://127.0.0.1:9050` |
 
 ```bash
@@ -222,6 +223,8 @@ Agent 会调用 `zlib search --json` → 解析 `ref` → `zlib download <ref> -
 **不登录能用吗？** `zlib info` / `zlib formats` 可以（公开元数据）；`search` / `download` 需要登录。
 
 **同一格式有多个文件怎么办？** 站点的 `/formats` 会返回同一本书的多份上传（例如 4 个 EPUB、4 个 PDF，大小不同）。默认取站点排序里的第一个；想选别的先用 `zlib formats <ref>` 看大小。
+
+**下载到一半断了？** 会自动重试：每次重新申请一次性直链，已下载的字节用 `Range` 续传（服务器不支持就从头下），默认 3 次，可用 `--retries 5` 加大。三次都失败会保留 `.part` 文件。
 
 **额度用完？** `zlib whoami` 查看剩余额度，免费账号每日约 10 本。
 

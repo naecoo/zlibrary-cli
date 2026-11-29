@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import re
+import sys
+import time
 import unicodedata
 from pathlib import Path
 
 from .api import ZlibAPI
-from .errors import DownloadFailed, ZlibError
+from .errors import DownloadFailed, Transient, ZlibError
 from .models import Book, DownloadResult, Variant, rank_variants
 from .transport import Transport
 
@@ -91,11 +93,8 @@ def download_book(
             skipped=True,
         )
 
-    link = api.file_link(book, variant)
     out_dir.mkdir(parents=True, exist_ok=True)
-    written = transport.download(link.url, dest)
-    if written == 0 or not dest.exists():
-        raise DownloadFailed("The site returned an empty file.")
+    _fetch(api, transport, book, variant, dest)
 
     real_ext = sniff_extension(dest)
     extension = variant.extension
@@ -111,6 +110,45 @@ def download_book(
         extension = real_ext
 
     return DownloadResult(path=str(dest), bytes=dest.stat().st_size, extension=extension, book=book)
+
+
+def _backoff(attempt: int) -> float:
+    return min(0.8 * (2**attempt), 8.0)
+
+
+def _fetch(api: ZlibAPI, transport: Transport, book: Book, variant: Variant, dest: Path) -> None:
+    """Download ``dest``, retrying interrupted transfers with a fresh link.
+
+    The ``/file`` link is one-shot and short lived, so every retry asks the API
+    for a new one; the bytes already on disk are resumed with a Range request
+    when the server allows it.
+    """
+    attempts = max(1, int(getattr(api.config, "retries", 3) or 1))
+    last: Exception | None = None
+
+    for attempt in range(attempts):
+        try:
+            link = api.file_link(book, variant)
+            written = transport.download(link.url, dest, resume=attempt > 0)
+            if written == 0 or not dest.exists():
+                raise DownloadFailed("The site returned an empty file.")
+            return
+        except Transient as exc:
+            last = exc
+            if attempt + 1 >= attempts:
+                break
+            delay = _backoff(attempt)
+            print(
+                f"[zlib] transfer interrupted ({exc}); retry {attempt + 1}/{attempts - 1} "
+                f"in {delay:.1f}s",
+                file=sys.stderr,
+            )
+            time.sleep(delay)
+
+    raise DownloadFailed(
+        f"download failed after {attempts} attempt(s): {last}",
+        hint="Check the connection, or retry with: zlib download <ref> --retries 5",
+    )
 
 
 def pick_best(candidates: list[Book], query: str, prefer_ext: str | None) -> Book:

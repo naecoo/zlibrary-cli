@@ -175,6 +175,7 @@ Settings live in `~/.zlibrary/config.json` (override the directory with `ZLIBRAR
 | `search_limit` | `20` | Results per page |
 | `order` | `popular` | `popular` / `date_created` / `date_updated` |
 | `timeout` | `60` | Request timeout in seconds |
+| `retries` | `3` | Retries for an interrupted transfer (fresh link + resume) |
 | `proxy` | — | e.g. `http://127.0.0.1:7890`, `socks5://127.0.0.1:9050` |
 
 ```bash
@@ -229,6 +230,8 @@ If the package is not on PATH, the bundled `scripts/zlib` launcher runs it throu
 **Can I use it without logging in?** `zlib info` and `zlib formats` yes (public metadata); `search` and `download` need a session.
 
 **Several files share one format?** `/formats` returns every upload of the book (e.g. four EPUBs and four PDFs of different sizes). The first in the site's order wins; check sizes with `zlib formats <ref>` first.
+
+**A download died halfway?** It retries on its own: each attempt asks for a fresh one-shot link and resumes the bytes already on disk with a `Range` request (restarting from zero if the server ignores it). Three attempts by default — use `--retries 5` for more. A failed attempt leaves the `.part` file in place.
 
 **Out of quota?** `zlib whoami` shows what is left; a free account gets roughly 10 downloads a day.
 

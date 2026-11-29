@@ -11,6 +11,8 @@
 from __future__ import annotations
 
 import json
+import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -18,10 +20,13 @@ import httpx
 
 from .browser import WALL_MARKERS, BrowserSession
 from .config import BROWSER_UA, Config
-from .errors import Blocked, DownloadFailed, NotLoggedIn, ZlibError
+from .errors import Blocked, DownloadFailed, NotLoggedIn, Transient, ZlibError
 from .session import Session
 
-WALL_STATUS = {403, 429, 503, 517, 520}
+# The anti-bot wall answers with these.
+WALL_STATUS = {403, 517}
+# Worth waiting and trying again; 429 means "slow down", not "you are a bot".
+RETRY_STATUS = {408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 524, 598, 599}
 LOGIN_HINTS = (
     "please login",
     "please log in",
@@ -141,17 +146,37 @@ class Transport:
         for host in hosts:
             if host != self.config.api_host:
                 self._switch_api_host(host)
-            try:
-                if method == "GET":
-                    response = self.client.get(path, params=_clean(params))
-                else:
-                    response = self.client.post(path, data=_clean(data))
-            except httpx.HTTPError as exc:
-                errors.append(f"{host}: {type(exc).__name__}")
-                continue
 
-            if response.status_code in WALL_STATUS:
-                errors.append(f"{host}: HTTP {response.status_code}")
+            response: httpx.Response | None = None
+            for attempt in range(2):
+                try:
+                    if method == "GET":
+                        response = self.client.get(path, params=_clean(params))
+                    else:
+                        response = self.client.post(path, data=_clean(data))
+                except httpx.TransportError as exc:
+                    errors.append(f"{host}: {type(exc).__name__}")
+                    if attempt == 0:
+                        self._sleep_backoff(attempt, error=type(exc).__name__)
+                        continue
+                    break
+                except httpx.HTTPError as exc:
+                    errors.append(f"{host}: {type(exc).__name__}")
+                    break
+
+                if response.status_code in RETRY_STATUS:
+                    if attempt == 0:
+                        self._sleep_backoff(attempt, response=response)
+                        continue
+                    errors.append(f"{host}: HTTP {response.status_code}")
+                    break
+
+                if response.status_code in WALL_STATUS:
+                    errors.append(f"{host}: HTTP {response.status_code}")
+                    break
+                break
+
+            if response is None or response.status_code in RETRY_STATUS | WALL_STATUS:
                 continue
 
             try:
@@ -188,20 +213,26 @@ class Transport:
         return text
 
     # ---- downloads ---------------------------------------------------
-    def download(self, url: str, dest: Path) -> int:
+    def download(self, url: str, dest: Path, resume: bool = False) -> int:
+        """Stream a file to ``dest``.
+
+        ``resume`` appends to an existing ``<dest>.part`` when the server honours
+        a ``Range`` request. Retryable problems raise :class:`Transient` so the
+        caller can fetch a fresh link; a wall falls back to the browser.
+        """
         dest.parent.mkdir(parents=True, exist_ok=True)
         if not self._browser_mode:
             try:
-                return self._download_httpx(url, dest)
+                return self._download_httpx(url, dest, resume)
+            except Transient:
+                raise
+            except Blocked:
+                pass  # a real page/browser may still get the file
             except DownloadFailed:
                 raise
-            except Exception as exc:  # noqa: BLE001 - fall back to the browser
+            except Exception as exc:  # noqa: BLE001 - last resort: try the browser
                 self._log(f"httpx download failed ({type(exc).__name__}); retrying in browser")
-                self._recover()
-                try:
-                    return self._download_httpx(url, dest)
-                except Exception:  # noqa: BLE001
-                    pass
+            self._recover()
 
         try:
             if self._browser is None:
@@ -215,6 +246,11 @@ class Transport:
             self.browser(headless=False if self._browser is None else None).download(url, dest)
         except DownloadFailed:
             raise
+        except Exception as exc:  # noqa: BLE001
+            raise DownloadFailed(
+                f"the browser could not fetch the file: {type(exc).__name__}",
+                hint=f"Open it manually: {url}",
+            ) from exc
         if not dest.exists() or dest.stat().st_size == 0:
             raise DownloadFailed(
                 "The browser did not receive a file.",
@@ -222,26 +258,55 @@ class Transport:
             )
         return dest.stat().st_size
 
-    def _download_httpx(self, url: str, dest: Path) -> int:
-        with self.client.stream("GET", url) as response:
+    def _download_httpx(self, url: str, dest: Path, resume: bool = False) -> int:
+        part = dest.with_suffix(dest.suffix + ".part")
+        offset = part.stat().st_size if (resume and part.exists()) else 0
+        headers = {"range": f"bytes={offset}-"} if offset else None
+
+        with self.client.stream("GET", url, headers=headers) as response:
+            status = response.status_code
             if self._is_wall(response):
                 raise Blocked("download blocked by the anti-bot wall")
-            response.raise_for_status()
+            if status in RETRY_STATUS:
+                raise Transient(f"HTTP {status} while downloading")
+            if status == 416 and offset:
+                part.unlink(missing_ok=True)
+                raise Transient("the server rejected the resume range")
+            if status not in (200, 206):
+                response.raise_for_status()
+
             content_type = response.headers.get("content-type", "")
             disposition = response.headers.get("content-disposition", "")
-            if "text/html" in content_type and "attachment" not in disposition:
-                raise Blocked("expected a file, got an HTML page")
-            tmp = dest.with_suffix(dest.suffix + ".part")
-            written = 0
-            with tmp.open("wb") as handle:
+            append = bool(offset and status == 206)
+            expected: int | None = None
+
+            if append:
+                content_range = response.headers.get("content-range", "")
+                match = re.match(r"bytes (\d+)-(\d+)/(\d+|\*)", content_range)
+                if not match or int(match.group(1)) != offset:
+                    append, offset = False, 0  # server answered with a different range
+                elif match.group(3) != "*":
+                    expected = int(match.group(3))
+
+            if not append:
+                if "text/html" in content_type and "attachment" not in disposition:
+                    raise Blocked("expected a file, got an HTML page")
+                offset = 0
+                length = response.headers.get("content-length", "")
+                expected = int(length) if length.isdigit() else None
+
+            with part.open("ab" if append else "wb") as handle:
                 for chunk in response.iter_bytes(1 << 16):
                     handle.write(chunk)
-                    written += len(chunk)
-            if written == 0:
-                tmp.unlink(missing_ok=True)
+
+            size = part.stat().st_size
+            if expected is not None and size != expected:
+                raise Transient(f"incomplete transfer ({size}/{expected} bytes)")
+            if size == 0:
+                part.unlink(missing_ok=True)
                 raise DownloadFailed("The site returned an empty file.")
-            tmp.replace(dest)
-            return written
+            part.replace(dest)
+            return size
 
     # ---- internals ---------------------------------------------------
     def _recover(self, force: bool = False) -> None:
@@ -297,6 +362,30 @@ class Transport:
             if any(hint in message.lower() for hint in LOGIN_HINTS):
                 raise NotLoggedIn(f"Z-Library rejected the session: {message}")
             raise ZlibError(f"Z-Library API error: {message}")
+
+    def _sleep_backoff(
+        self,
+        attempt: int,
+        response: httpx.Response | None = None,
+        error: str | None = None,
+    ) -> None:
+        """Wait before a retry: honour Retry-After, otherwise 1s, 2s, 4s…"""
+        delay = min(2.0**attempt, 8.0)
+        if response is not None:
+            retry_after = response.headers.get("retry-after", "").strip()
+            if retry_after.isdigit():
+                delay = min(float(retry_after), 30.0)
+            elif retry_after:
+                try:
+                    from email.utils import parsedate_to_datetime
+
+                    target = parsedate_to_datetime(retry_after).timestamp()
+                    delay = min(max(target - time.time(), 0.0), 30.0)
+                except (TypeError, ValueError):
+                    pass
+        reason = f"HTTP {response.status_code}" if response is not None else (error or "error")
+        self._log(f"{reason}; retrying in {delay:.1f}s")
+        time.sleep(delay)
 
     def _log(self, message: str) -> None:
         if self.verbose:
