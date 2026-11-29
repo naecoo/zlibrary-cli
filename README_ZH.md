@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文**
 
-[![skills.sh](https://skills.sh/b/naecoo/zlibrary-cli)](https://skills.sh/naecoo/zlibrary-cli)
+已在 [skills.sh](https://www.skills.sh/naecoo/zlibrary-cli) 收录 — 安装：`npx skills add naecoo/zlibrary-cli`。
 
 > 从 Z-Library 检索、查看详情、下载图书的命令行工具，同时打包成可直接被 AI Agent 调用的 skill。
 
