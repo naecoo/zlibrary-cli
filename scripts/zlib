@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Launcher for agent/skill installs where the package is not on PATH.
+# Prefers an installed `zlib`, then `uv run`, then a local venv.
+set -euo pipefail
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+if command -v zlib >/dev/null 2>&1; then
+  exec zlib "$@"
+fi
+if command -v uv >/dev/null 2>&1; then
+  exec uv run --quiet --project "$DIR" zlib "$@"
+fi
+if [ -x "$DIR/.venv/bin/zlib" ]; then
+  exec "$DIR/.venv/bin/zlib" "$@"
+fi
+exec python3 -m zlibrary_cli "$@"

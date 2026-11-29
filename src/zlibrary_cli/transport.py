@@ -1,0 +1,321 @@
+"""HTTP transport.
+
+* **API calls** go to a wall-free gateway (``zlib.li``, ``z-library.ec``) over
+  plain httpx: login, search, metadata, file links. If one gateway is down the
+  next one is tried and remembered.
+* **Pages and files** live on the content mirrors, which may be behind an
+  interactive browser check. Those requests use httpx first and fall back to a
+  real Chromium only when the wall answers.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from .browser import WALL_MARKERS, BrowserSession
+from .config import BROWSER_UA, Config
+from .errors import Blocked, DownloadFailed, NotLoggedIn, ZlibError
+from .session import Session
+
+WALL_STATUS = {403, 429, 503, 517, 520}
+LOGIN_HINTS = (
+    "please login",
+    "please log in",
+    "not logged",
+    "access denied",
+    "invalid credentials",
+    "unauthorized",
+    "authorization",
+)
+
+
+class Transport:
+    def __init__(self, config: Config, session: Session | None, verbose: bool = False) -> None:
+        self.config = config
+        self.session = session
+        self.verbose = verbose
+        self._client: httpx.Client | None = None
+        self._browser: BrowserSession | None = None
+        self._browser_mode = False
+        self.last_api_host: str | None = None
+
+    # ---- httpx -------------------------------------------------------
+    @property
+    def client(self) -> httpx.Client:
+        if self._client is None:
+            headers = {
+                "user-agent": (self.session.user_agent if self.session else BROWSER_UA),
+                "accept": "application/json, text/plain, */*",
+                "accept-language": "en-US,en;q=0.9",
+            }
+            if self.session:
+                tokens = self.session.auth_tokens()
+                if tokens:
+                    headers["remix-userid"] = tokens["remix_userid"]
+                    headers["remix-userkey"] = tokens["remix_userkey"]
+            self._client = httpx.Client(
+                base_url=self.config.api_base,
+                headers=headers,
+                cookies=self.session.httpx_cookies() if self.session else None,
+                follow_redirects=True,
+                timeout=self.config.timeout,
+                proxy=self.config.proxy,
+            )
+            self.last_api_host = self.config.api_host
+        return self._client
+
+    def _reset_client(self) -> None:
+        if self._client is not None:
+            try:
+                self._client.close()
+            except Exception:  # noqa: BLE001
+                pass
+        self._client = None
+
+    def _persist_host(self, host: str) -> None:
+        """Remember the gateway that actually answered (survives restarts)."""
+        if self.config.api_host == host and self.session and self.session.api_host == host:
+            return
+        self.config.api_host = host
+        if self.session is not None:
+            self.session.api_host = host
+        try:
+            self.config.save()
+        except OSError:
+            pass
+
+    def _switch_api_host(self, host: str) -> None:
+        self._log(f"switching API gateway to {host}")
+        self.config.api_host = host
+        if self.session is not None:
+            self.session.api_host = host
+        self._reset_client()
+
+    # ---- browser -----------------------------------------------------
+    def browser(self, headless: bool | None = None) -> BrowserSession:
+        if self._browser is None:
+            self._browser = BrowserSession(self.config, headless=headless)
+            self._browser.start()
+            if self.session and self.session.cookies:
+                self._browser.add_cookies(self.session.cookies)
+        return self._browser
+
+    def force_browser(self, headed: bool = True) -> None:
+        """Route every subsequent request/download through a real browser."""
+        self._browser_mode = True
+        if self._browser is not None:
+            self._browser.close()
+        self._browser = BrowserSession(self.config, headless=not headed)
+        self._browser.start()
+        if self.session and self.session.cookies:
+            self._browser.add_cookies(self.session.cookies)
+
+    def close(self) -> None:
+        self._reset_client()
+        if self._browser is not None:
+            self._browser.close()
+            self._browser = None
+
+    # ---- API requests ------------------------------------------------
+    def get_json(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        return self._api("GET", path, params=params)
+
+    def post_json(self, path: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
+        return self._api("POST", path, data=data)
+
+    def _api(
+        self,
+        method: str,
+        path: str,
+        params: dict[str, Any] | None = None,
+        data: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        hosts = [self.config.api_host] if self.config.api_host else []
+        hosts += [h for h in self.config.api_hosts if h not in hosts]
+        errors: list[str] = []
+
+        for host in hosts:
+            if host != self.config.api_host:
+                self._switch_api_host(host)
+            try:
+                if method == "GET":
+                    response = self.client.get(path, params=_clean(params))
+                else:
+                    response = self.client.post(path, data=_clean(data))
+            except httpx.HTTPError as exc:
+                errors.append(f"{host}: {type(exc).__name__}")
+                continue
+
+            if response.status_code in WALL_STATUS:
+                errors.append(f"{host}: HTTP {response.status_code}")
+                continue
+
+            try:
+                payload = _unwrap(response.json())
+            except (json.JSONDecodeError, ValueError):
+                errors.append(f"{host}: unparseable response")
+                continue
+
+            self._finalize(payload)
+            self._persist_host(host)
+            return payload
+
+        raise ZlibError(
+            "No API gateway could be reached: " + "; ".join(errors or ["no hosts configured"]),
+            hint="zlib domains  — then: zlib config set api_host <host>",
+        )
+
+    # ---- content pages -----------------------------------------------
+    def get_text(self, path_or_url: str) -> str:
+        url = self._content_url(path_or_url)
+        if not self._browser_mode:
+            try:
+                response = self.client.get(url)
+                if not self._is_wall(response) and response.status_code < 400:
+                    return response.text
+            except httpx.HTTPError:
+                pass
+            self._recover()
+        response = self.browser().fetch(url)
+        text = response.get("text", "")
+        if self._looks_walled(text):
+            self._recover(force=True)
+            text = self.browser().fetch(url).get("text", "")
+        return text
+
+    # ---- downloads ---------------------------------------------------
+    def download(self, url: str, dest: Path) -> int:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if not self._browser_mode:
+            try:
+                return self._download_httpx(url, dest)
+            except DownloadFailed:
+                raise
+            except Exception as exc:  # noqa: BLE001 - fall back to the browser
+                self._log(f"httpx download failed ({type(exc).__name__}); retrying in browser")
+                self._recover()
+                try:
+                    return self._download_httpx(url, dest)
+                except Exception:  # noqa: BLE001
+                    pass
+
+        try:
+            if self._browser is None:
+                import sys
+
+                print(
+                    "[zlib] the mirror wants a browser; opening a window "
+                    "(solve the check if asked)",
+                    file=sys.stderr,
+                )
+            self.browser(headless=False if self._browser is None else None).download(url, dest)
+        except DownloadFailed:
+            raise
+        if not dest.exists() or dest.stat().st_size == 0:
+            raise DownloadFailed(
+                "The browser did not receive a file.",
+                hint="zlib download <ref> --browser  (solve the check in the window)",
+            )
+        return dest.stat().st_size
+
+    def _download_httpx(self, url: str, dest: Path) -> int:
+        with self.client.stream("GET", url) as response:
+            if self._is_wall(response):
+                raise Blocked("download blocked by the anti-bot wall")
+            response.raise_for_status()
+            content_type = response.headers.get("content-type", "")
+            disposition = response.headers.get("content-disposition", "")
+            if "text/html" in content_type and "attachment" not in disposition:
+                raise Blocked("expected a file, got an HTML page")
+            tmp = dest.with_suffix(dest.suffix + ".part")
+            written = 0
+            with tmp.open("wb") as handle:
+                for chunk in response.iter_bytes(1 << 16):
+                    handle.write(chunk)
+                    written += len(chunk)
+            if written == 0:
+                tmp.unlink(missing_ok=True)
+                raise DownloadFailed("The site returned an empty file.")
+            tmp.replace(dest)
+            return written
+
+    # ---- internals ---------------------------------------------------
+    def _recover(self, force: bool = False) -> None:
+        """Refresh content-mirror clearance through a (headless) browser."""
+        if self._browser_mode and not force:
+            return
+        self._log("refreshing browser clearance…")
+        browser = self.browser()
+        try:
+            browser.open(self.config.content_base + "/", attempts=8)
+        except Blocked as exc:
+            raise Blocked(
+                "The content mirror needs an interactive check a headless browser cannot pass.",
+                hint="zlib login --browser --headed   (or: zlib download <ref> --browser)",
+            ) from exc
+        self._browser_mode = False
+        if self.session is not None:
+            existing = {(c.get("name"), c.get("domain")) for c in self.session.cookies}
+            for cookie in browser.cookies():
+                if (cookie.get("name"), cookie.get("domain")) not in existing:
+                    self.session.cookies.append(cookie)
+            self.session.user_agent = browser.user_agent()
+            self.session.save()
+        self._reset_client()
+
+    def _content_url(self, path_or_url: str) -> str:
+        if path_or_url.startswith("http"):
+            return path_or_url
+        return f"{self.config.content_base}{path_or_url}"
+
+    @staticmethod
+    def _is_wall(response: httpx.Response) -> bool:
+        if response.status_code in WALL_STATUS:
+            return True
+        content_type = response.headers.get("content-type", "")
+        if "text/html" not in content_type:
+            return False
+        snippet = response.text[:800].lower()
+        return any(marker.lower() in snippet for marker in WALL_MARKERS)
+
+    @staticmethod
+    def _looks_walled(text: str) -> bool:
+        snippet = text[:800].lower()
+        if any(marker.lower() in snippet for marker in WALL_MARKERS):
+            return True
+        return text.lstrip().startswith("<") and "{" not in text[:80]
+
+    @staticmethod
+    def _finalize(payload: dict[str, Any]) -> None:
+        error = payload.get("error")
+        if error and not payload.get("success"):
+            message = str(error)
+            if any(hint in message.lower() for hint in LOGIN_HINTS):
+                raise NotLoggedIn(f"Z-Library rejected the session: {message}")
+            raise ZlibError(f"Z-Library API error: {message}")
+
+    def _log(self, message: str) -> None:
+        if self.verbose:
+            print(f"[transport] {message}")
+
+
+def _clean(data: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not data:
+        return data
+    return {k: v for k, v in data.items() if v is not None}
+
+
+def _unwrap(payload: Any) -> dict[str, Any]:
+    """Normalise ``{"response": {...}}`` (rpc.php) and flat eapi payloads."""
+    if isinstance(payload, dict):
+        if "response" in payload and isinstance(payload["response"], dict):
+            inner = payload["response"]
+            if "success" not in inner and "success" in payload:
+                inner.setdefault("success", payload["success"])
+            return inner
+        return payload
+    raise ZlibError(f"Unexpected API response: {type(payload).__name__}")
