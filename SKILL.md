@@ -129,4 +129,4 @@ to take the Nth search hit when the user has already chosen.
 
 - `zlib doctor --json` → machine-readable environment report
 - `zlib config show --json` → effective settings (paths, formats, gateway)
-- Full documentation: `README.md` in this skill directory
+- Full documentation: `README.md` (English) / `README_ZH.md` (中文) in this skill directory
