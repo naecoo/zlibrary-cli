@@ -16,6 +16,9 @@ with ``<z-bookcard>`` elements, ``/book/<id>/<hash>`` with
 
 from __future__ import annotations
 
+import ast
+import html
+import json
 import re
 from collections.abc import Iterable
 from typing import Any
@@ -114,6 +117,9 @@ class ZlibAPI:
         try:
             payload = self.transport.post_json("/eapi/book/search", data)
             books = _extract_books(payload)
+            for book in books:
+                if not book.url and book.hash:
+                    book.url = f"{self.config.content_base}{_book_web_path(book.id, book.hash)}"
             if books:
                 return SearchPage(
                     query=query,
@@ -328,20 +334,6 @@ def _book_from_dict(raw: dict[str, Any]) -> Book:
     if isbn and "," in isbn:
         isbn = isbn.split(",")[0].strip()
 
-    categories = _first(raw, "categories", "category")
-    if isinstance(categories, str):
-        text = categories.strip()
-        if text.startswith("["):
-            try:
-                import json as _json
-
-                parsed = _json.loads(text)
-                categories = ", ".join(str(item) for item in parsed) if parsed else None
-            except (ValueError, TypeError):
-                categories = None
-        elif not text:
-            categories = None
-
     return Book(
         id=str(_first(raw, "id", "book_id") or ""),
         hash=_first(raw, "hash", "hash_id"),
@@ -356,13 +348,48 @@ def _book_from_dict(raw: dict[str, Any]) -> Book:
         filesize=size_text,
         rating=_as_str(_first(raw, "qualityScore", "quality", "rating")),
         cover=_as_str(cover),
-        description=_as_str(_first(raw, "description", "desc")),
-        categories=_as_str(categories),
+        description=_strip_html(_first(raw, "description", "desc")),
+        categories=_categories(_first(raw, "categories", "category")),
         url=_as_str(_first(raw, "url")),
     )
 
 
 _NULL_WORDS = {"none", "null", "n/a", "nan"}
+_TAG_RE = re.compile(r"<[^>]+>")
+_SPACE_RE = re.compile(r"\s+")
+
+
+def _strip_html(value: str | None) -> str | None:
+    """Book descriptions arrive as HTML soup; expose plain text."""
+    if not value:
+        return None
+    text = _TAG_RE.sub(" ", value)
+    text = html.unescape(text)
+    text = _SPACE_RE.sub(" ", text).strip()
+    return text or None
+
+
+def _categories(value: Any) -> str | None:
+    """The API sends ``"[]"`` or Python reprs such as ``"{'601': 'Self-Help'}"``."""
+    if value is None:
+        return None
+    if isinstance(value, (list, tuple)):
+        items = [str(item) for item in value if str(item).strip()]
+        return ", ".join(items) or None
+    if isinstance(value, dict):
+        items = [str(item) for item in value.values() if str(item).strip()]
+        return ", ".join(items) or None
+
+    text = str(value).strip()
+    if not text or text in {"[]", "{}", "null", "None"}:
+        return None
+    for loader in (json.loads, ast.literal_eval):
+        try:
+            parsed = loader(text)
+        except (ValueError, SyntaxError, TypeError):
+            continue
+        return _categories(parsed)
+    return text
 
 
 def _as_str(value: Any) -> str | None:

@@ -248,6 +248,35 @@ def test_parse_book_html():
     assert book.url == "https://z-library.sk/book/1/abc"
 
 
+def test_book_api_paths():
+    assert api_mod._book_api_path("1", "abc") == "/eapi/book/1/abc"
+    assert api_mod._book_api_path("token") == "/eapi/book/token"
+    assert api_mod._book_web_path("1", "abc") == "/book/1/abc"
+
+
+def test_strip_html_description():
+    raw = "<p>第一段<br></p><p>第二&nbsp;段 &amp; more</p>"
+    assert api_mod._strip_html(raw) == "第一段 第二 段 & more"
+    assert api_mod._strip_html("") is None
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("[]", None),
+        ("{}", None),
+        ("", None),
+        (None, None),
+        ("Fiction", "Fiction"),
+        ('["A", "B"]', "A, B"),
+        ("{'601': 'Self-Help - Psychological'}", "Self-Help - Psychological"),
+        ({"601": "Self-Help", "602": "Science"}, "Self-Help, Science"),
+    ],
+)
+def test_categories_normalisation(raw, expected):
+    assert api_mod._categories(raw) == expected
+
+
 # --------------------------------------------------------------------- #
 # registration helpers
 # --------------------------------------------------------------------- #
