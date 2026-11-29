@@ -2,10 +2,9 @@
 
 **English** | [简体中文](README_ZH.md)
 
-> A command line tool that **searches**, **inspects** and **downloads** books from Z-Library — packaged both as a CLI and as an agent skill.
+> A command line tool that searches, inspects and downloads books from Z-Library — packaged both as a CLI and as an agent skill.
 
-Unlike scripts that only accept a book URL pasted by hand, search is a first-class
-citizen here — and **logging in needs no captcha**:
+Search by keyword, so no book URL is needed up front, and **logging in needs no captcha**:
 
 ```bash
 zlib login -e you@example.com            # API gateway, plain HTTP, no browser
@@ -18,7 +17,7 @@ zlib download 1234567/abcdef -f pdf
 
 ## Features
 
-- 🔎 **Real search** — title / author / ISBN, with language, format, year, ordering and paging
+- 🔎 **Search** — title / author / ISBN, with language, format, year, ordering and paging
 - ⚡ **Plain HTTP** — login, search, metadata and download links all go through the site's `/eapi` JSON API, usually answering in well under a second, with no browser
 - 🧱 **Layered fallbacks** — if an API gateway refuses, the next one is tried automatically; if a content mirror shows its human check (DiamWall), the CLI falls back to a real Chromium and asks you to click once
 - 📦 **Format choice** — `--format epub|pdf|mobi|…`, available formats listed per book; the file is sniffed after download so a wrong suffix gets corrected
@@ -27,7 +26,7 @@ zlib download 1234567/abcdef -f pdf
 
 ## How it works
 
-The site is really two layers, and the CLI uses each for what it is good at:
+The site has two layers; the CLI uses each for what it does best:
 
 ```text
                       ┌──────────────────────────────────┐
