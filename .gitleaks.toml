@@ -1,0 +1,21 @@
+# Extends the default ruleset; only adds the allowlist this repo needs.
+# Run locally with: gitleaks detect --config .gitleaks.toml --redact
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Documentation placeholders and dependency hashes, not credentials"
+
+# uv.lock is nothing but package sha256 checksums.
+paths = [
+  '''uv\.lock''',
+]
+
+# Placeholders used in docs, tests and CLI hints.
+regexes = [
+  '''you@example\.com''',
+  '''[A-Za-z0-9._%+-]+@example\.(com|org|net)''',
+  '''\$\{?[A-Z_]+\}?''',            # ${GITHUB_TOKEN}, $MY_VAR
+  '''<[a-z-]+>''',                  # <email>, <ref>, <code>
+  '''remix_user(key|id)"?\s*[:=]\s*"[^"]{0,8}"''', # empty/short fixtures in tests
+]
