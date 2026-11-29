@@ -23,8 +23,8 @@ from .config import BROWSER_UA, Config
 from .errors import Blocked, DownloadFailed, NotLoggedIn, Transient, ZlibError
 from .session import Session
 
-# The anti-bot wall answers with these.
-WALL_STATUS = {403, 517}
+# The anti-bot wall answers with these (513 is what DiamWall uses).
+WALL_STATUS = {403, 513, 517}
 # Worth waiting and trying again; 429 means "slow down", not "you are a bot".
 RETRY_STATUS = {408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 524, 598, 599}
 LOGIN_HINTS = (
@@ -47,6 +47,8 @@ class Transport:
         self._browser: BrowserSession | None = None
         self._browser_mode = False
         self.last_api_host: str | None = None
+        # The host currently written to config.json (rotation updates it later).
+        self._saved_host: str | None = config.api_host
 
     # ---- httpx -------------------------------------------------------
     @property
@@ -57,15 +59,24 @@ class Transport:
                 "accept": "application/json, text/plain, */*",
                 "accept-language": "en-US,en;q=0.9",
             }
+            cookies = None
             if self.session:
                 tokens = self.session.auth_tokens()
                 if tokens:
                     headers["remix-userid"] = tokens["remix_userid"]
                     headers["remix-userkey"] = tokens["remix_userkey"]
+                # Saved cookies carry the domain they were captured on. When the
+                # gateway rotates, those cookies no longer apply, so re-scope the
+                # auth pair onto the host actually in use (the headers alone are
+                # not enough on every gateway).
+                cookies = self.session.httpx_cookies()
+                for name, value in tokens.items():
+                    cookies.set(name, value, domain=self.config.api_host, path="/")
+                    cookies.set(name, value, domain=self.config.domain, path="/")
             self._client = httpx.Client(
                 base_url=self.config.api_base,
                 headers=headers,
-                cookies=self.session.httpx_cookies() if self.session else None,
+                cookies=cookies,
                 follow_redirects=True,
                 timeout=self.config.timeout,
                 proxy=self.config.proxy,
@@ -81,15 +92,21 @@ class Transport:
                 pass
         self._client = None
 
+    def _api_timeout(self) -> httpx.Timeout:
+        """Connect fast, read generously: dead gateways should fail in seconds."""
+        read = min(float(self.config.timeout), 30.0)
+        return httpx.Timeout(connect=5.0, read=read, write=read, pool=5.0)
+
     def _persist_host(self, host: str) -> None:
         """Remember the gateway that actually answered (survives restarts)."""
-        if self.config.api_host == host and self.session and self.session.api_host == host:
+        if self._saved_host == host:
             return
         self.config.api_host = host
         if self.session is not None:
             self.session.api_host = host
         try:
             self.config.save()
+            self._saved_host = host
         except OSError:
             pass
 
@@ -151,9 +168,18 @@ class Transport:
             for attempt in range(2):
                 try:
                     if method == "GET":
-                        response = self.client.get(path, params=_clean(params))
+                        response = self.client.get(
+                            path, params=_clean(params), timeout=self._api_timeout()
+                        )
                     else:
-                        response = self.client.post(path, data=_clean(data))
+                        response = self.client.post(
+                            path, data=_clean(data), timeout=self._api_timeout()
+                        )
+                except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                    # A host that refuses the connection will not answer on a
+                    # second try: rotate instead of waiting.
+                    errors.append(f"{host}: {type(exc).__name__}")
+                    break
                 except httpx.TransportError as exc:
                     errors.append(f"{host}: {type(exc).__name__}")
                     if attempt == 0:
@@ -193,6 +219,27 @@ class Transport:
             "No API gateway could be reached: " + "; ".join(errors or ["no hosts configured"]),
             hint="zlib domains  — then: zlib config set api_host <host>",
         )
+
+    def probe(self, url: str, timeout: float = 8.0) -> tuple[int, bool]:
+        """One plain GET, no browser: does this host answer, and is it walled?
+
+        Redirects are not followed: the wall answers with a redirect loop, and a
+        mirror that bounces the request is not usable without a browser anyway.
+        """
+        try:
+            response = self.client.get(
+                url,
+                headers={"accept": "text/html,*/*"},
+                follow_redirects=False,
+                timeout=httpx.Timeout(
+                    connect=min(timeout, 5.0), read=timeout, write=timeout, pool=5.0
+                ),
+            )
+        except httpx.HTTPError:
+            return 0, True
+        if 300 <= response.status_code < 400:
+            return response.status_code, True
+        return response.status_code, self._is_wall(response)
 
     # ---- content pages -----------------------------------------------
     def get_text(self, path_or_url: str) -> str:

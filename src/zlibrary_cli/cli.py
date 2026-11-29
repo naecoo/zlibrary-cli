@@ -22,7 +22,7 @@ from pathlib import Path
 import typer
 
 from . import __version__
-from .api import ZlibAPI
+from .api import ZlibAPI, choose_mirror
 from .browser import BrowserSession
 from .config import BROWSER_UA, Config, home_dir
 from .download import build_stem, choose_variant, download_book, pick_best
@@ -167,6 +167,7 @@ def login(
     session = SessionStore.load()
     if refresh and session and session.logged_in:
         session = _verify_session(config, session, print_)
+        _apply_best_mirror(config, session, print_)
         _emit_login(json_out, config, session, refreshed=True)
         return
 
@@ -175,6 +176,7 @@ def login(
     else:
         session = _api_login(config, email, password, print_)
 
+    _apply_best_mirror(config, session, print_)
     _emit_login(json_out, config, session, refreshed=False)
 
 
@@ -509,6 +511,27 @@ def _browser_login(
         browser.close()
 
 
+def _apply_best_mirror(config: Config, session: SessionStore, print_) -> None:
+    """Prefer a content mirror that is not sitting behind the browser wall.
+
+    Best effort: probing is a handful of plain HEAD-ish GETs, and any failure
+    (offline, all mirrors walled) simply leaves the configured mirror alone.
+    """
+    transport = Transport(config, session)
+    try:
+        results = ZlibAPI(transport, config, session).probe_mirrors()
+    except ZlibError:
+        return
+    finally:
+        transport.close()
+
+    best = choose_mirror(results, config.domain)
+    if best and best != config.domain:
+        print_(f"[dim]content mirror → {best}[/dim]")
+        config.domain = best
+        config.save()
+
+
 def _import_cookies(browser: BrowserSession, cookie_file: str) -> None:
     path = Path(cookie_file).expanduser()
     if not path.exists():
@@ -807,19 +830,31 @@ def config_path() -> None:
 
 @app.command()
 def domains(
+    probe: bool = typer.Option(False, "--probe", help="Check each mirror over plain HTTP."),
     json_out: bool = typer.Option(False, "--json", "-j"),
     verbose: bool = typer.Option(False, "--verbose", "-v"),
 ) -> None:
     """List API gateways and the content mirrors the site currently advertises."""
     with open_env(json_mode=json_out, verbose=verbose, require_login=False) as env:
         mirrors = env.api.domains()
+        probed = {row["domain"]: row for row in env.api.probe_mirrors()} if probe else {}
         if json_out:
             emit_json(
                 {
                     "api_hosts": env.config.api_hosts,
                     "current_api_host": env.config.api_host,
                     "content_domain": env.config.domain,
-                    "mirrors": mirrors,
+                    "mirrors": [
+                        {
+                            **mirror,
+                            **(
+                                {"probe": probed[mirror["domain"]]}
+                                if mirror.get("domain") in probed
+                                else {}
+                            ),
+                        }
+                        for mirror in mirrors
+                    ],
                 }
             )
             return
@@ -832,6 +867,13 @@ def domains(
             name = mirror.get("domain", "")
             marker = "[green]→[/green]" if name == env.config.domain else " "
             state = "" if mirror.get("available", True) else " [red](unavailable)[/red]"
+            if name in probed:
+                row = probed[name]
+                state += (
+                    " [green]usable[/green]"
+                    if row["usable"]
+                    else f" [yellow]walled/HTTP {row['status']}[/yellow]"
+                )
             console.print(f" {marker} https://{name}{state}")
 
 

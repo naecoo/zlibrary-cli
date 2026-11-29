@@ -398,3 +398,77 @@ def test_cli_config_show_json(tmp_path, monkeypatch):
     assert result.exit_code == 0
     data = json.loads(result.output)
     assert data["api_hosts"][0] == "zlib.li"
+
+
+# --------------------------------------------------------------------- #
+# content-mirror probing
+# --------------------------------------------------------------------- #
+def test_choose_mirror_prefers_a_usable_one():
+    results = [
+        {"domain": "a", "status": 513, "usable": False},
+        {"domain": "b", "status": 200, "usable": True},
+        {"domain": "c", "status": 200, "usable": True},
+    ]
+    assert api_mod.choose_mirror(results, "a") == "b"
+
+
+def test_choose_mirror_keeps_current_when_all_walled():
+    results = [
+        {"domain": "a", "status": 513, "usable": False},
+        {"domain": "b", "status": 0, "usable": False},
+    ]
+    assert api_mod.choose_mirror(results, "a") == "a"
+
+
+def test_choose_mirror_falls_back_to_something_that_answered():
+    results = [
+        {"domain": "a", "status": 0, "usable": False},
+        {"domain": "b", "status": 307, "usable": False},
+    ]
+    assert api_mod.choose_mirror(results, "zzz") == "b"
+    assert api_mod.choose_mirror([], "zzz") == "zzz"
+
+
+def test_probe_reports_status_and_wall(tmp_path):
+    import httpx
+
+    from zlibrary_cli.config import Config
+    from zlibrary_cli.transport import Transport
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "walled.test":
+            return httpx.Response(513, text="<title>Opening site | DiamWall</title>")
+        return httpx.Response(200, text="<html>books</html>")
+
+    transport = Transport(Config(), None)
+    transport._client = httpx.Client(transport=httpx.MockTransport(handler))
+    assert transport.probe("https://ok.test/") == (200, False)
+    assert transport.probe("https://walled.test/") == (513, True)
+
+
+def test_auth_cookies_follow_the_active_gateway(tmp_path, monkeypatch):
+    """Rotating gateways must re-scope the session cookies to the new host."""
+    from zlibrary_cli.config import Config
+    from zlibrary_cli.session import Session
+    from zlibrary_cli.transport import Transport
+
+    monkeypatch.setenv("ZLIBRARY_HOME", str(tmp_path))
+    session = Session.from_login_payload(
+        {"user": {"id": "7", "remix_userkey": "k"}}, "zlib.li", "z-library.sk"
+    )
+    config = Config()
+    config.api_host = "zlib.li"
+    transport = Transport(config, session)
+
+    def jar():
+        return {f"{c.domain}:{c.name}" for c in transport.client.cookies.jar}
+
+    assert "zlib.li:remix_userkey" in jar()
+
+    transport._switch_api_host("z-library.ec")
+    domains = jar()
+    assert any(d.endswith("z-library.ec:remix_userkey") for d in domains), domains
+
+    # A gateway that answered is remembered on disk, so restarts skip the dead one.
+    transport._persist_host("z-library.ec")
+    assert Config.load().api_host == "z-library.ec"

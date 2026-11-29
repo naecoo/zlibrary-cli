@@ -105,7 +105,7 @@ oDvlxJJEO6                                          ← 纯 token
 | `zlib formats <ref>` | 只列可用格式 |
 | `zlib download <ref> [--format -f] [--out -o] [--name -n] [--force] [--dry-run] [--browser]` | 下载 |
 | `zlib get <query> [--format] [--pick N] [--yes] [--out]` | 搜索 + 挑选 + 下载 |
-| `zlib domains` | 列出 API 网关与站点当前公布的正文镜像 |
+| `zlib domains [--probe]` | 列出 API 网关与正文镜像；`--probe` 逐个探测是否可直接用（非验证墙） |
 | `zlib config show \| set <key> <value> \| path` | 配置 |
 | `zlib doctor` | 环境、网关、账号自检 |
 
@@ -172,6 +172,7 @@ $ zlib download 1234567/abcdef --json
 | `order` | `popular` | `popular` / `date_created` / `date_updated` |
 | `timeout` | `60` | 请求超时（秒） |
 | `retries` | `3` | 传输中断后的重试次数（每次重新取直链并续传） |
+| `browser_wait` | `180` | 浏览器兜底时，等待人工过验证墙的秒数 |
 | `proxy` | — | 例：`http://127.0.0.1:7890`、`socks5://127.0.0.1:9050` |
 
 ```bash
@@ -212,11 +213,13 @@ Agent 会调用 `zlib search --json` → 解析 `ref` → `zlib download <ref> -
 
 **登录失败 / 密码错误？** 密码里含特殊字符时用交互式 `zlib login -e you@example.com`（会隐藏输入）。也确认账号能在网页端登录。
 
+**网关连不上会怎样？** 自动轮换到下一个网关，并把可用的那个写进配置（下次启动直接用）。zlib.li 这类网关偶尔会整体不可达，轮换是常态，不用手动改。
+
 **搜索报 `Access denied`？** 说明 token 失效：`zlib login --refresh` 重新校验；仍失败就重新登录。
 
 **下载被墙（exit 4）？** 直链所在正文站要求人机验证。运行 `zlib download <ref> --browser`，在弹出的窗口里点一次验证即可；之后同一会话内会复用。
 
-**镜像打不开？** `zlib domains` 查看网关与正文镜像，`zlib config set domain <域名>` 或 `zlib config set api_host <网关>`。需要代理时 `zlib config set proxy http://127.0.0.1:7890`。
+**镜像打不开？** `zlib domains --probe` 会逐个探测（`usable` / `walled`）；登录成功时也会自动把 `domain` 切到探测可用的那个。`zlib domains` 查看网关与正文镜像，`zlib config set domain <域名>` 或 `zlib config set api_host <网关>`。需要代理时 `zlib config set proxy http://127.0.0.1:7890`。
 
 **没有账号？** `zlib register -e 你的邮箱`：站点用两步邮箱验证（`/papi/.../send-code` 发码 → `/rpc.php` 校验建号），注册成功即自动登录并保存会话。注意 `@example.com` 这类保留/一次性域名会被拒绝；收不到验证码就换邮箱或用 `--browser` 在网页里注册。
 
@@ -231,6 +234,10 @@ Agent 会调用 `zlib search --json` → 解析 `ref` → `zlib download <ref> -
 **搜索明明有书却没结果？** 去掉 `--lang` / `--ext`，或换 `--order newest`；接口异常时会自动回退到 HTML 页面解析。
 
 **能离线测试吗？** `uv run pytest` —— 56 个离线单测，不访问站点、不需要账号。
+
+## 安全
+
+凭据只存在 `~/.zlibrary/`（权限 600/700），密码不落盘，无遥测。漏洞请走私密通道：见 [SECURITY.md](SECURITY.md)。
 
 ## 免责声明
 

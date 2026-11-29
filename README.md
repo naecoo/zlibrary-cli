@@ -109,7 +109,7 @@ oDvlxJJEO6                                          ← a bare token
 | `zlib formats <ref>` | Only the available formats |
 | `zlib download <ref> [--format -f] [--out -o] [--name -n] [--force] [--dry-run] [--browser]` | Download |
 | `zlib get <query> [--format] [--pick N] [--yes] [--out]` | Search + pick + download |
-| `zlib domains` | List API gateways and the mirrors the site currently advertises |
+| `zlib domains [--probe]` | List API gateways and mirrors; `--probe` tests each for a usable (un-walled) page |
 | `zlib config show \| set <key> <value> \| path` | Configuration |
 | `zlib doctor` | Check environment, gateway and account |
 
@@ -176,6 +176,7 @@ Settings live in `~/.zlibrary/config.json` (override the directory with `ZLIBRAR
 | `order` | `popular` | `popular` / `date_created` / `date_updated` |
 | `timeout` | `60` | Request timeout in seconds |
 | `retries` | `3` | Retries for an interrupted transfer (fresh link + resume) |
+| `browser_wait` | `180` | Seconds to wait for a human to clear the check in browser mode |
 | `proxy` | — | e.g. `http://127.0.0.1:7890`, `socks5://127.0.0.1:9050` |
 
 ```bash
@@ -219,11 +220,13 @@ If the package is not on PATH, the bundled `scripts/zlib` launcher runs it throu
 
 **Login fails / wrong password?** Use the interactive form `zlib login -e you@example.com` (input is hidden) when the password contains shell-special characters, and confirm the account works on the website.
 
+**What if a gateway is down?** The CLI rotates to the next one and saves the responder to the config, so the next run skips the dead host. Gateways such as zlib.li do go unreachable as a whole — rotation is the normal path, no manual edit needed.
+
 **`Access denied` on search?** The token went stale: `zlib login --refresh` re-validates it, otherwise log in again.
 
 **Download blocked (exit 4)?** The mirror hosting the link wants a human check. Run `zlib download <ref> --browser`, solve the check once in the window; it is reused for the rest of the session.
 
-**Mirror unreachable?** `zlib domains` shows the gateways and mirrors; set one with `zlib config set domain <host>` or `zlib config set api_host <host>`. Behind a proxy: `zlib config set proxy http://127.0.0.1:7890`.
+**Mirror unreachable?** `zlib domains --probe` tests each mirror (`usable` / `walled`); a successful login also points `domain` at a usable one automatically. `zlib domains` shows the gateways and mirrors; set one with `zlib config set domain <host>` or `zlib config set api_host <host>`. Behind a proxy: `zlib config set proxy http://127.0.0.1:7890`.
 
 **No account?** `zlib register -e your@email` — the site uses two-step e-mail verification (`/papi/…/send-code`, then `/rpc.php`). Reserved or disposable domains such as `@example.com` are rejected; if the code never arrives, use `--browser` and register in the web form.
 
@@ -238,6 +241,10 @@ If the package is not on PATH, the bundled `scripts/zlib` launcher runs it throu
 **Search finds nothing although the book exists?** Drop `--lang` / `--ext`, try `--order newest`; if the JSON API misbehaves the CLI falls back to parsing the HTML page.
 
 **Can I test offline?** `uv run pytest` — 56 tests, no network, no account needed.
+
+## Security
+
+Credentials live only in `~/.zlibrary/` (mode 600/700), passwords are never stored, and there is no telemetry. Report vulnerabilities privately — see [SECURITY.md](SECURITY.md).
 
 ## Disclaimer
 

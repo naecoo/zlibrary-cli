@@ -1,6 +1,6 @@
 [project]
 name = "zlibrary-cli"
-version = "0.1.0"
+version = "0.2.0"
 description = "Search and download books from Z-Library — CLI + agent skill"
 readme = "README.md"
 requires-python = ">=3.10"

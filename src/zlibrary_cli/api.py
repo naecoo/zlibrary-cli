@@ -42,6 +42,19 @@ _BOOK_LINK_RE = re.compile(r"/book/(\d+)/([0-9a-zA-Z]+)")
 _DL_LINK_RE = re.compile(r"/dl/(\d+)/([0-9a-zA-Z]+)")
 
 
+def choose_mirror(results: list[dict[str, Any]], current: str = "") -> str:
+    """Pick the first wall-free mirror, else keep something that answered."""
+    for row in results:
+        if row.get("usable"):
+            return str(row["domain"])
+    if any(row.get("domain") == current for row in results):
+        return current
+    for row in results:
+        if row.get("status"):
+            return str(row["domain"])
+    return current
+
+
 def _book_web_path(ident: str, hash_id: str | None = None) -> str:
     """``/book/<id-or-token>[/<hash>]`` — the token form needs no hash."""
     return f"/book/{ident}" + (f"/{hash_id}" if hash_id else "")
@@ -81,6 +94,27 @@ class ZlibAPI:
                     }
                 )
         return found
+
+    def probe_mirrors(self) -> list[dict[str, Any]]:
+        """Ask the site for its mirrors, then check each one over plain HTTP.
+
+        A mirror is *usable* when it answers with a real page instead of the
+        browser wall — that is what downloads and HTML fallbacks need.
+        """
+        results: list[dict[str, Any]] = []
+        for mirror in self.domains():
+            domain = str(mirror.get("domain") or "")
+            if not domain or not mirror.get("available", True):
+                continue
+            status, walled = self.transport.probe(f"https://{domain}/", timeout=6.0)
+            results.append(
+                {
+                    "domain": domain,
+                    "status": status,
+                    "usable": bool(status and status < 400 and not walled),
+                }
+            )
+        return results
 
     # ---- search ------------------------------------------------------
     def search(

@@ -257,7 +257,7 @@ class BrowserSession:
         return False
 
     # ---- download ----------------------------------------------------
-    def download(self, url: str, dest, wait_s: int = 120) -> Path:  # noqa: F821
+    def download(self, url: str, dest, wait_s: int | None = None) -> Path:  # noqa: F821
         """Fetch through the UI: clear the wall first, then let the download start."""
         from pathlib import Path as _Path
 
@@ -269,14 +269,14 @@ class BrowserSession:
         try:
             self.page.goto(self.config.content_base + "/", wait_until="domcontentloaded")
             if self.walled():
-                self.open_interactive("/", timeout_s=180)
+                self.open_interactive("/", timeout_s=self.config.browser_wait)
         except Blocked:
             pass
         except Exception:  # noqa: BLE001
             pass
 
         try:
-            with self.page.expect_download(timeout=wait_s * 1000) as info:
+            with self.page.expect_download(timeout=(wait_s or self.config.timeout) * 1000) as info:
                 try:
                     self.page.goto(url, wait_until="commit")
                 except Exception:  # noqa: BLE001 - navigation aborts on download start

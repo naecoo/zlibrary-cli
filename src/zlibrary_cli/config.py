@@ -68,6 +68,7 @@ class Config:
     order: str = "popular"
     timeout: int = 60
     retries: int = 3
+    browser_wait: int = 180
     headless: bool = True
     proxy: str | None = None
     language: str | None = None
