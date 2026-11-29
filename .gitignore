@@ -8,3 +8,10 @@ build/
 *.egg-info/
 *.part
 .DS_Store
+
+# local credentials — never commit these
+session.json
+.zlibrary/
+storage_state.json
+cookies*.json
+.env
