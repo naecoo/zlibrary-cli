@@ -4,6 +4,8 @@
 
 已在 [skills.sh](https://www.skills.sh/naecoo/zlibrary-cli) 收录 — 安装：`npx skills add naecoo/zlibrary-cli`。
 
+![CI](https://github.com/naecoo/zlibrary-cli/actions/workflows/ci.yml/badge.svg)
+
 > 从 Z-Library 检索、查看详情、下载图书的命令行工具，同时打包成可直接被 AI Agent 调用的 skill。
 
 按关键词就能检索，不必先有书籍链接；登录走 API 网关，**不需要过验证码**：

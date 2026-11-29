@@ -4,6 +4,8 @@
 
 Listed on [skills.sh](https://www.skills.sh/naecoo/zlibrary-cli) — install with `npx skills add naecoo/zlibrary-cli`.
 
+![CI](https://github.com/naecoo/zlibrary-cli/actions/workflows/ci.yml/badge.svg)
+
 > A command line tool that searches, inspects and downloads books from Z-Library — packaged both as a CLI and as an agent skill.
 
 Search by keyword, so no book URL is needed up front, and **logging in needs no captcha**:
