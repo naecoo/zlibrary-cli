@@ -2,6 +2,8 @@
 
 **English** | [简体中文](README_ZH.md)
 
+[![skills.sh](https://skills.sh/b/naecoo/zlibrary-cli)](https://skills.sh/naecoo/zlibrary-cli)
+
 > A command line tool that searches, inspects and downloads books from Z-Library — packaged both as a CLI and as an agent skill.
 
 Search by keyword, so no book URL is needed up front, and **logging in needs no captcha**:
@@ -184,8 +186,16 @@ Sensitive files: `~/.zlibrary/session.json` (cookies + tokens, mode 600) and
 
 ## As an AI skill
 
-`SKILL.md` in the repository root is the skill definition. Copy or symlink the
-repository into an agent's skills directory:
+`SKILL.md` in the repository root is the skill definition, so the repo doubles as
+an Agent Skill. Install it straight from the registry:
+
+```bash
+npx skills add naecoo/zlibrary-cli             # current project
+npx skills add naecoo/zlibrary-cli -g          # all projects, all detected agents
+```
+
+The installed copy carries the whole project (including `scripts/zlib`), so it
+works even when the `zlib` command is not on PATH. Or symlink a checkout:
 
 ```bash
 ln -s "$PWD" ~/.pi/agent/skills/zlibrary       # pi

@@ -2,6 +2,8 @@
 
 [English](README.md) | **简体中文**
 
+[![skills.sh](https://skills.sh/b/naecoo/zlibrary-cli)](https://skills.sh/naecoo/zlibrary-cli)
+
 > 从 Z-Library 检索、查看详情、下载图书的命令行工具，同时打包成可直接被 AI Agent 调用的 skill。
 
 按关键词就能检索，不必先有书籍链接；登录走 API 网关，**不需要过验证码**：
@@ -179,7 +181,14 @@ ZLIBRARY_DOMAIN=z-lib.gs zlib search "test"     # 临时覆盖正文镜像
 
 ## 作为 AI Skill 使用
 
-仓库根目录的 `SKILL.md` 就是 skill 定义，复制或软链到 agent 的 skills 目录：
+仓库根目录的 `SKILL.md` 就是 skill 定义，所以这个仓库本身也是一个 Agent Skill。直接从 registry 安装：
+
+```bash
+npx skills add naecoo/zlibrary-cli             # 只装到当前项目
+npx skills add naecoo/zlibrary-cli -g          # 全局，自动识别已装的 agent
+```
+
+安装会把整个工程（含 `scripts/zlib`）一起拷贝过去，所以即使 `zlib` 不在 PATH 上也能用。也可以手工软链：
 
 ```bash
 ln -s "$PWD" ~/.pi/agent/skills/zlibrary       # pi

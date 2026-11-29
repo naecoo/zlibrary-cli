@@ -8,6 +8,21 @@ description: Search and download books (EPUB/PDF/MOBI) from Z-Library by title, 
 A CLI (`zlib`) that searches Z-Library and downloads the file. Everything returns
 JSON with `--json`, so you can chain commands without parsing tables.
 
+## Setup
+
+Prefer the installed `zlib`. If it is missing (shell says `command not found`),
+use the launcher that ships next to this file — it runs the same CLI through
+`uv`, using the copy of the project installed with this skill:
+
+```bash
+"<this skill dir>/scripts/zlib" version
+```
+
+The first call may download Python wheels; that is expected. If it complains
+about a missing browser, install it once with
+`python -m playwright install chromium` (only needed when a mirror asks for a
+human check).
+
 ## Preflight (do once per session)
 
 ```bash
