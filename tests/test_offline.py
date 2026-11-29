@@ -10,7 +10,7 @@ from typer.testing import CliRunner
 from zlibrary_cli import api as api_mod
 from zlibrary_cli.cli import app
 from zlibrary_cli.download import build_stem, choose_variant, pick_best, sanitize, sniff_extension
-from zlibrary_cli.errors import DownloadFailed, NotLoggedIn, ZlibError
+from zlibrary_cli.errors import DownloadFailed, NotLoggedIn, QuotaExceeded, ZlibError
 from zlibrary_cli.models import (
     Book,
     Variant,
@@ -499,3 +499,42 @@ def test_formats_empty_list_uses_the_book_record(tmp_path, monkeypatch):
     book = Book(id="5315955", hash="fb07dd", title="浪潮之巅", extension="epub", filesize="3.87 MB")
     variants = api.formats(book)
     assert [(v.extension, v.id, v.hash) for v in variants] == [("epub", "5315955", "fb07dd")]
+
+
+def _api_with_stub(tmp_path, monkeypatch, payload):
+    from zlibrary_cli.api import ZlibAPI
+    from zlibrary_cli.config import Config
+    from zlibrary_cli.session import Session
+    from zlibrary_cli.transport import Transport
+
+    monkeypatch.setenv("ZLIBRARY_HOME", str(tmp_path))
+    config = Config()
+    session = Session.from_login_payload(
+        {"user": {"id": "7", "remix_userkey": "k"}}, "zlib.li", "z-library.sk"
+    )
+    api = ZlibAPI(Transport(config, session), config, session)
+    monkeypatch.setattr(api.transport, "get_json", lambda *a, **k: payload)
+    return api
+
+
+def test_quota_reports_what_is_left(tmp_path, monkeypatch):
+    api = _api_with_stub(
+        tmp_path, monkeypatch, {"success": 1, "user": {"downloads_limit": 10, "downloads_today": 7}}
+    )
+    assert api.quota() == {"today": 7, "limit": 10, "left": 3}
+
+
+def test_file_link_reports_an_exhausted_quota(tmp_path, monkeypatch):
+    """The API answers 200 with allowDownload=false — not an empty link."""
+    payload = {
+        "success": 1,
+        "file": {
+            "allowDownload": False,
+            "disallowDownloadMessage": "<b>10 downloads</b> already reached for today",
+        },
+    }
+    api = _api_with_stub(tmp_path, monkeypatch, payload)
+    with pytest.raises(QuotaExceeded) as excinfo:
+        api.file_link(Book(id="1", hash="abc", title="T"))
+    assert "10 downloads" in str(excinfo.value)
+    assert "countdown" in (excinfo.value.hint or "")

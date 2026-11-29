@@ -47,6 +47,21 @@ class DownloadFailed(ZlibError):
     exit_code = 5
 
 
+class QuotaExceeded(ZlibError):
+    """The account's daily download limit is used up."""
+
+    exit_code = 5
+
+    def __init__(self, message: str = "Daily download limit reached.") -> None:
+        super().__init__(
+            message,
+            hint=(
+                "Wait for the countdown the site prints, "
+                "or raise the limit with a donation/premium account."
+            ),
+        )
+
+
 class GatewayError(ZlibError):
     """No API gateway answered — a transport problem, not a bad book reference."""
 

@@ -24,7 +24,7 @@ from collections.abc import Iterable
 from typing import Any
 from urllib.parse import quote
 
-from .errors import Blocked, GatewayError, NotFound, NotLoggedIn, ZlibError
+from .errors import Blocked, GatewayError, NotFound, NotLoggedIn, QuotaExceeded, ZlibError
 from .models import (
     Book,
     FileLink,
@@ -77,6 +77,14 @@ class ZlibAPI:
         if not user:
             raise ZlibError(payload.get("error") or "Could not read account profile.")
         return user
+
+    def quota(self) -> dict[str, int | None]:
+        """Downloads used / allowed today, from the account profile."""
+        user = self.profile()
+        today = _to_int(user.get("downloads_today"))
+        limit = _to_int(user.get("downloads_limit"))
+        left = limit - today if today is not None and limit is not None else None
+        return {"today": today, "limit": limit, "left": left}
 
     def domains(self) -> list[dict[str, Any]]:
         payload = self.transport.get_json("/eapi/info/domains")
@@ -286,6 +294,9 @@ class ZlibAPI:
         hash_id = (variant.hash if variant and variant.hash else None) or book.hash
         payload = self.transport.get_json(_book_api_path(ident, hash_id) + "/file")
         file_info = payload.get("file") or {}
+        if file_info.get("allowDownload") is False:
+            reason = _strip_html(file_info.get("disallowDownloadMessage")) or ""
+            raise QuotaExceeded(reason or "Daily download limit reached.")
         url = file_info.get("downloadLink") or file_info.get("download_link")
         if not url:
             raise ZlibError(payload.get("error") or "The site did not return a download link.")
@@ -399,6 +410,13 @@ def _book_from_dict(raw: dict[str, Any]) -> Book:
         categories=_categories(_first(raw, "categories", "category")),
         url=_as_str(_first(raw, "url")),
     )
+
+
+def _to_int(value: Any) -> int | None:
+    try:
+        return int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
 
 
 _NULL_WORDS = {"none", "null", "n/a", "nan"}
