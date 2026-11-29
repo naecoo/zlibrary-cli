@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 keywords = ["zlibrary", "books", "ebooks", "cli", "skill", "search", "download"]
+authors = [{ name = "zlibrary-cli contributors" }]
 dependencies = [
     "httpx>=0.27",
     "playwright>=1.44",
@@ -13,6 +14,11 @@ dependencies = [
     "rich>=13.7",
     "beautifulsoup4>=4.12",
 ]
+
+[project.urls]
+Homepage = "https://github.com/naecoo/zlibrary-cli"
+Repository = "https://github.com/naecoo/zlibrary-cli"
+Issues = "https://github.com/naecoo/zlibrary-cli/issues"
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.5"]
