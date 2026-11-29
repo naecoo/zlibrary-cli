@@ -8,6 +8,10 @@ if command -v zlib >/dev/null 2>&1; then
   exec zlib "$@"
 fi
 if command -v uv >/dev/null 2>&1; then
+  # Keep the environment out of the skill directory: installed skills are often
+  # synced or copied around, and a multi-hundred-megabyte .venv inside them is
+  # both wasteful and machine-specific.
+  export UV_PROJECT_ENVIRONMENT="${ZLIBRARY_VENV:-${XDG_CACHE_HOME:-$HOME/.cache}/zlibrary-cli/venv}"
   exec uv run --quiet --project "$DIR" zlib "$@"
 fi
 if [ -x "$DIR/.venv/bin/zlib" ]; then
