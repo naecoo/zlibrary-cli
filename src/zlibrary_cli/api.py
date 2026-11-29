@@ -362,11 +362,16 @@ def _book_from_dict(raw: dict[str, Any]) -> Book:
     )
 
 
+_NULL_WORDS = {"none", "null", "n/a", "nan"}
+
+
 def _as_str(value: Any) -> str | None:
     if value is None:
         return None
     text = str(value).strip()
-    return text or None
+    if not text or text.lower() in _NULL_WORDS:
+        return None
+    return text
 
 
 def _extract_books(payload: dict[str, Any]) -> list[Book]:
