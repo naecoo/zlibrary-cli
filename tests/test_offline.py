@@ -19,6 +19,16 @@ from zlibrary_cli.models import (
     parse_book_ref,
     rank_variants,
 )
+from zlibrary_cli.register import (
+    error_message,
+    send_code_payload,
+    tokens_from,
+    validate_password,
+    verify_payload,
+)
+from zlibrary_cli.register import (
+    unwrap as unwrap_register,
+)
 from zlibrary_cli.session import Session, User
 from zlibrary_cli.transport import Transport, _clean, _unwrap
 
@@ -239,6 +249,50 @@ def test_parse_book_html():
 
 
 # --------------------------------------------------------------------- #
+# registration helpers
+# --------------------------------------------------------------------- #
+def test_registration_payloads():
+    send = send_code_payload(" A@B.c ", "pw12345678", "Ann")
+    assert send["email"] == "A@B.c" and send["action"] == "registration"
+    assert send["site_mode"] == "books" and send["isSinglelogin"] == 1
+
+    verify = verify_payload("A@B.c", "pw12345678", "Ann", " 123456 ")
+    assert verify["verifyCode"] == "123456"
+    assert verify["gg_json_mode"] == 1
+
+
+def test_register_unwrap_rpc_envelope():
+    payload = unwrap_register({"errors": [], "response": {"success": 1, "user": {"id": 7}}})
+    assert payload["success"] == 1 and payload["user"]["id"] == 7
+
+
+def test_register_error_message():
+    assert "Email is incorrect" in error_message(
+        {"success": 0, "error": "Email is incorrect!", "fields": ["email"]}
+    )
+    assert "Validation" in error_message({"validationError": True})
+    assert error_message({"success": 1}) is None
+    assert error_message({"errors": ["boom"]}) == "boom"
+
+
+def test_tokens_from_cookies_or_body():
+    assert tokens_from({"remix_userid": "5", "remix_userkey": "k"}) == {
+        "remix_userid": "5",
+        "remix_userkey": "k",
+    }
+    assert tokens_from({}, {"user": {"id": 9, "remix_userkey": "z"}}) == {
+        "remix_userid": "9",
+        "remix_userkey": "z",
+    }
+    assert tokens_from({}, {}) is None
+
+
+def test_validate_password():
+    assert validate_password("short") is not None
+    assert validate_password("longenough") is None
+
+
+# --------------------------------------------------------------------- #
 # session + transport helpers
 # --------------------------------------------------------------------- #
 def test_session_roundtrip(tmp_path, monkeypatch):
@@ -300,6 +354,8 @@ def test_cli_help_and_version():
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0
     assert "search" in result.output
+
+    assert "register" in runner.invoke(app, ["--help"]).output
 
     result = runner.invoke(app, ["version"])
     assert result.exit_code == 0

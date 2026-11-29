@@ -57,6 +57,9 @@ uv run playwright install chromium   # 仅在需要浏览器兜底时用到
 ## 快速开始
 
 ```bash
+# 0) 没有账号？先注册（邮箱验证码流程，同样不需要浏览器）
+zlib register -e you@example.com       # 发验证码到邮箱 → 输入验证码 → 直接登录
+
 # 1) 登录（推荐：非交互，无需浏览器）
 zlib login -e you@example.com          # 密码会提示输入；也可 -p 直接给
 zlib login                             # 想手动在浏览器里登录时用这个
@@ -86,6 +89,7 @@ oDvlxJJEO6                                          ← 纯 token
 
 | 命令 | 说明 |
 | --- | --- |
+| `zlib register [-e 邮箱] [--name] [-p 密码] [--code 验证码] [--browser]` | 注册新账号（邮箱验证码；`--browser` 走浏览器） |
 | `zlib login [-e 邮箱] [-p 密码] [--browser] [--refresh] [--cookie-file f]` | 登录（默认 API 方式）/ 浏览器登录 / 校验会话 / 导入 storage_state |
 | `zlib logout` | 删除本地会话 |
 | `zlib whoami` | 账号信息 + 今日剩余下载额度 |
@@ -198,6 +202,8 @@ Agent 会调用 `zlib search --json` → 解析 `ref` → `zlib download <ref> -
 **下载被墙（exit 4）？** 直链所在正文站要求人机验证。运行 `zlib download <ref> --browser`，在弹出的窗口里点一次验证即可；之后同一会话内会复用。
 
 **镜像打不开？** `zlib domains` 查看网关与正文镜像，`zlib config set domain <域名>` 或 `zlib config set api_host <网关>`。需要代理时 `zlib config set proxy http://127.0.0.1:7890`。
+
+**没有账号？** `zlib register -e 你的邮箱`：站点用两步邮箱验证（`/papi/.../send-code` 发码 → `/rpc.php` 校验建号），注册成功即自动登录并保存会话。注意 `@example.com` 这类保留/一次性域名会被拒绝；收不到验证码就换邮箱或用 `--browser` 在网页里注册。也可以先注册再 `zlib login`，两者等价。
 
 **不登录能用吗？** `zlib info` / `zlib formats` 可以（公开元数据）；`search` / `download` 需要登录。
 

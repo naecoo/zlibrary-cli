@@ -24,6 +24,15 @@ zlib login -e "<email>" -p "<password>"          # non-interactive, no browser
 Never invent credentials. If the user prefers not to hand over a password, tell
 them to run `zlib login` themselves in their terminal (it prompts).
 
+**If the user has no account**, do not create one on your own initiative: a real
+e-mail address and the code mailed to it are required. Hand them the command and
+ask them to run it (or to paste the code):
+
+```bash
+zlib register -e "<their email>"     # mails a code, then creates + logs in
+zlib register --browser --headed     # same thing in a web form
+```
+
 ## Core loop
 
 **1. Search**
@@ -109,7 +118,7 @@ to take the Nth search hit when the user has already chosen.
 
 | Symptom | Fix |
 | --- | --- |
-| exit 3 `Not logged in` | `zlib login -e <email>` |
+| exit 3 `Not logged in` | `zlib login -e <email>` (no account → `zlib register -e <email>`) |
 | exit 4 `anti-bot wall` | `zlib login --browser --headed` (human solves one check), then retry |
 | exit 5 `Format 'x' is not available` | `zlib formats <ref> --json`, retry with an available one |
 | `No API gateway could be reached` | `zlib domains --json`, then `zlib config set api_host <host>` |

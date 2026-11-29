@@ -42,6 +42,20 @@ from .output import (
     render_variants,
     warn,
 )
+from .register import (
+    SEND_CODE_PATH,
+    VERIFY_PATH,
+    send_code_payload,
+    tokens_from,
+    validate_password,
+    verify_payload,
+)
+from .register import (
+    error_message as register_error,
+)
+from .register import (
+    unwrap as unwrap_register,
+)
 from .session import Session as SessionStore
 from .session import User, clear_session
 from .transport import Transport
@@ -164,12 +178,212 @@ def login(
     _emit_login(json_out, config, session, refreshed=False)
 
 
+@app.command()
+def register(
+    email: str = typer.Option(
+        None, "--email", "-e", help="E-mail to register (prompted if omitted)."
+    ),
+    name: str = typer.Option(
+        None, "--name", help="Display name (defaults to the e-mail local part)."
+    ),
+    password: str = typer.Option(None, "--password", "-p", help="Password (prompted if omitted)."),
+    code: str = typer.Option(None, "--code", help="Verification code from the e-mail."),
+    api_host: str = typer.Option(None, "--api-host", help="Force an API gateway."),
+    domain: str = typer.Option(None, "--domain", "-d", help="Force a content mirror."),
+    browser: bool = typer.Option(
+        False, "--browser", help="Create the account in a browser window instead."
+    ),
+    headed: bool = typer.Option(True, "--headed/--headless", help="Show the browser window."),
+    wait: int = typer.Option(300, "--wait", help="Seconds to wait for an interactive sign-up."),
+    json_out: bool = typer.Option(False, "--json", "-j", help="Machine-readable output."),
+    verbose: bool = typer.Option(False, "--verbose", "-v"),
+) -> None:
+    """Create a new Z-Library account (e-mail verification)."""
+    config = Config.load()
+    if api_host:
+        config.api_host = _host(api_host)
+    if domain:
+        config.domain = _host(domain)
+    print_ = _printer(json_out)
+
+    if browser:
+        session = _browser_register(config, headed, wait, print_)
+    else:
+        session = _api_register(config, email, name, password, code, print_)
+
+    _emit_login(json_out, config, session, refreshed=False)
+
+
+def _api_register(
+    config: Config,
+    email: str | None,
+    name: str | None,
+    password: str | None,
+    code: str | None,
+    print_,
+) -> SessionStore:
+    import httpx
+
+    if not email:
+        if not sys.stdin.isatty():
+            raise ZlibError("Missing --email.", hint="zlib register -e you@example.com")
+        email = typer.prompt("E-mail")
+    email = email.strip()
+    # A display name is cosmetic; never block a scripted sign-up on it.
+    name = (name or email.split("@")[0]).strip()
+    if not password:
+        if not sys.stdin.isatty():
+            raise ZlibError(
+                "Missing --password.",
+                hint="Pass -p, or run `zlib register -e <email>` in a terminal to type it safely.",
+            )
+        password = typer.prompt("Password", hide_input=True, confirmation_prompt=True)
+    problem = validate_password(password)
+    if problem:
+        raise ZlibError(problem)
+
+    hosts = ([config.api_host] if config.api_host else []) + [
+        h for h in config.api_hosts if h != config.api_host
+    ]
+    failures: list[str] = []
+    client: httpx.Client | None = None
+    host = ""
+
+    for candidate in hosts:
+        print_(f"[dim]requesting a verification code via {candidate}…[/dim]")
+        attempt = httpx.Client(
+            base_url=f"https://{candidate}",
+            headers={"user-agent": BROWSER_UA, "accept": "application/json, text/plain, */*"},
+            timeout=config.timeout,
+            proxy=config.proxy,
+            follow_redirects=True,
+        )
+        try:
+            response = attempt.post(SEND_CODE_PATH, data=send_code_payload(email, password, name))
+            payload = unwrap_register(_safe_json(response))
+        except Exception as exc:  # noqa: BLE001 - gateway rotation
+            failures.append(f"{candidate}: {type(exc).__name__}")
+            attempt.close()
+            continue
+
+        message = register_error(payload)
+        if message is None:
+            client, host = attempt, candidate
+            break
+        attempt.close()
+        failures.append(f"{candidate}: {message}")
+        if payload.get("fields") or payload.get("validationError"):
+            break  # bad input — another gateway will refuse the same way
+
+    if client is None:
+        raise ZlibError(
+            "Could not request a verification code — " + "; ".join(failures),
+            hint="Try a different e-mail, or create the account in a browser: "
+            "zlib register --browser --headed",
+        )
+
+    try:
+        print_(f"[green]✓[/green] verification code sent to [bold]{email}[/bold]")
+        if not code:
+            code = typer.prompt("Verification code from the e-mail")
+        response = client.post(VERIFY_PATH, data=verify_payload(email, password, name, code))
+        payload = unwrap_register(_safe_json(response))
+        message = register_error(payload)
+        if message:
+            raise ZlibError(
+                f"Registration failed: {message}",
+                hint="Check the code (it expires), or retry: zlib register --code <code>",
+            )
+
+        jar = {cookie.name: cookie.value for cookie in client.cookies.jar}
+        tokens = tokens_from(jar, payload)
+        if tokens is None:
+            raise ZlibError(
+                "The account may exist, but no session token was returned.",
+                hint="Try logging in: zlib login -e " + email,
+            )
+    finally:
+        client.close()
+
+    session = SessionStore(
+        api_host=host,
+        domain=config.domain,
+        cookies=[
+            {"name": key, "value": value, "domain": scope, "path": "/"}
+            for key, value in tokens.items()
+            for scope in {host, config.domain}
+        ],
+        user=User(id=tokens["remix_userid"], key=tokens["remix_userkey"], email=email, name=name),
+    )
+    config.api_host = host
+    try:
+        session = _verify_session(config, session, print_)
+    except ZlibError as exc:
+        session.save()
+        config.save()
+        warn(
+            f"Account created, but it is not active yet ({exc}). "
+            f"Confirm the e-mail, then run: zlib login -e {email}"
+        )
+    return session
+
+
+def _browser_register(config: Config, headed: bool, wait: int, print_) -> SessionStore:
+    browser = BrowserSession(config, headless=not headed)
+    browser.start()
+    try:
+        print_("[dim]opening the sign-up page…[/dim]")
+        try:
+            browser.open_interactive("/registration", timeout_s=max(wait, 60))
+        except Blocked:
+            warn("The sign-up page is behind a check; finish it in the window if it appears.")
+        print_(
+            "\n[bold]Create the account in the browser window.[/bold]\n"
+            "[dim]The CLI detects the new session automatically; Ctrl-C to abort.[/dim]\n"
+        )
+        if not browser.wait_for_login(timeout_s=wait):
+            raise ZlibError(
+                "No new session detected before the timeout.",
+                hint=f"Retry with a longer window: zlib register --browser --wait {wait * 2}",
+            )
+        session = SessionStore(
+            api_host=config.api_host or (config.api_hosts[0] if config.api_hosts else ""),
+            domain=config.domain,
+            cookies=browser.cookies(),
+            user_agent=browser.user_agent(),
+            user=SessionStore.identity_from_cookies(browser.cookies()),
+        )
+        try:
+            session = _verify_session(config, session, print_)
+        except ZlibError as exc:
+            session.save()
+            warn(f"Session saved, but the account is not active yet ({exc}).")
+        return session
+    finally:
+        browser.close()
+
+
+def _safe_json(response) -> dict:
+    try:
+        payload = response.json()
+    except ValueError:
+        return {"error": f"unexpected response (HTTP {response.status_code})"}
+    return payload if isinstance(payload, dict) else {}
+
+
 def _api_login(config: Config, email: str | None, password: str | None, print_) -> SessionStore:
     import httpx
 
     if not email:
+        if not sys.stdin.isatty():
+            raise ZlibError("Missing --email.", hint="zlib login -e you@example.com -p …")
         email = typer.prompt("Z-Library email")
     if not password:
+        if not sys.stdin.isatty():
+            raise ZlibError(
+                "Missing --password.",
+                hint="Pass -p, or run `zlib login -e <email>` in a terminal to type it safely.",
+            )
         password = typer.prompt(f"Password for {email}", hide_input=True)
 
     hosts = ([config.api_host] if config.api_host else []) + [
