@@ -44,11 +44,21 @@ jobs:
   secrets:
     name: secret scan
     runs-on: ubuntu-latest
+    env:
+      GITLEAKS_VERSION: 8.30.1
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0 # scan the full history, not just the last commit
+          fetch-depth: 0 # the scan below needs every commit, not just the tip
 
-      - uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # The official action only inspects the pushed diff (git log -p -1), which
+      # cannot prove the history is clean. Run the binary over --all instead.
+      - name: Install gitleaks
+        run: |
+          url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+          curl -sSfL "$url/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" |
+            sudo tar -xz -C /usr/local/bin gitleaks
+          gitleaks version
+
+      - name: Scan the full history
+        run: gitleaks detect --source . --config .gitleaks.toml --redact --no-banner --verbose
